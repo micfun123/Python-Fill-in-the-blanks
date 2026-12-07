@@ -1,51 +1,54 @@
 from flask import Flask, request, render_template, session, redirect, url_for
-import re
+from markupsafe import Markup, escape
+import io
 import random
+import tokenize
 
 app = Flask(__name__)
 app.secret_key = "your_secret_key_here"  # For session handling
 
-# Function to remove comments and replace random words with blanks
+BLANK = "\x00"  # marker for a blank; can't appear in valid Python source
+SKIP_BEFORE_DOCSTRING = {None, tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT}
+
+
 def remove_comments_and_random_words(input_file, amount=10):
+    """Strip comments/docstrings and blank `amount` random names/numbers.
+
+    Returns (code with BLANK markers, answers in document order)."""
+    code = input_file.read().decode("utf-8")
     try:
-        code = input_file.read().decode("utf-8")
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, SyntaxError) as e:
+        raise ValueError(f"Could not parse the file as Python: {e}")
 
-        # Remove single-line comments (`#`) – Keep indentation intact
-        code_no_comments = re.sub(r"#.*", "", code)
+    lines = code.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    pos = lambda rc: offsets[rc[0] - 1] + rc[1]
 
-        # Remove multi-line comments (''' or """) using non-greedy matching
-        code_no_comments = re.sub(r"'''(.*?)'''", "", code_no_comments, flags=re.DOTALL)
-        code_no_comments = re.sub(r'"""(.*?)"""', "", code_no_comments, flags=re.DOTALL)
+    removed, candidates = [], []
+    prev = None
+    for tok in tokens:
+        if tok.type == tokenize.COMMENT:
+            removed.append(tok)
+        elif tok.type == tokenize.STRING and prev in SKIP_BEFORE_DOCSTRING:
+            removed.append(tok)  # docstring / bare string statement
+        elif tok.type in (tokenize.NAME, tokenize.NUMBER):
+            candidates.append(tok)
+        if tok.type not in (tokenize.COMMENT, tokenize.NL):
+            prev = tok.type
 
-        # Extract words from the code
-        words = re.findall(r"\b\w+\b", code_no_comments)
+    if len(candidates) < amount:
+        raise ValueError(f"The code has fewer than {amount} words that can be replaced.")
 
-        if len(words) < amount:
-            raise ValueError("The code has fewer than 10 words that can be replaced.")
+    blanked = random.sample(candidates, amount)
+    edits = [(t, "") for t in removed] + [(t, BLANK) for t in blanked]
+    for tok, repl in sorted(edits, key=lambda e: e[0].start, reverse=True):
+        code = code[: pos(tok.start)] + repl + code[pos(tok.end):]
 
-        # Randomly select words to replace
-        selected_words = random.sample(words, amount)
-        replaced_words = []  # Keep track of replaced words in order
-
-        def replace_match(match):
-            word = match.group(0)
-            if word in selected_words:
-                # Replace the word and remove it from the list to avoid duplicate replacements
-                selected_words.remove(word)
-                replaced_words.append(word)
-                return "____"
-            return word
-
-        # Use regex to replace words in order while tracking them
-        code_with_blanks = re.sub(r"\b\w+\b", replace_match, code_no_comments)
-
-        if len(replaced_words) != amount:
-            raise ValueError("Not all selected words were replaced.")
-
-        return code_with_blanks, replaced_words
-
-    except ValueError as ve:
-        raise ValueError(str(ve))
+    answers = [t.string for t in sorted(blanked, key=lambda t: t.start)]
+    return code, answers
 
 @app.route("/", methods=["GET", "POST"])
 def index():
@@ -96,9 +99,11 @@ def quiz():
 
         return redirect(url_for("result"))
 
-    code_lines = processed_code.split("\n")
+    # Escape the code first so `<` etc. can't eat inputs and misalign the answers
+    code_html = Markup(str(escape(processed_code)).replace(
+        BLANK, '<input type="text" name="answer" required autocomplete="off">'))
 
-    return render_template("quiz.html", code_lines=code_lines)
+    return render_template("quiz.html", code_html=code_html)
 
 
 @app.route("/result")
