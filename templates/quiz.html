@@ -69,11 +69,7 @@
 <div class="container">
     <h1>Fill in the Blanks</h1>
     <form action="/quiz" method="post">
-        <pre>
-{% for line in code_lines %}
-    {{ line.replace('____', '<input type="text" name="answer" required>') | safe }}
-{% endfor %}
-        </pre>
+        <pre>{{ code_html }}</pre>
         <button type="submit">Submit Answers</button>
     </form>
 </div>
