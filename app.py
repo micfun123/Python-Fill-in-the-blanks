@@ -2,10 +2,12 @@ from flask import Flask, request, render_template, session, redirect, url_for
 from markupsafe import Markup, escape
 import io
 import random
+import os
 import tokenize
 
 app = Flask(__name__)
-app.secret_key = "your_secret_key_here"  # For session handling
+# Random fallback is safe: it only logs out sessions on restart
+app.secret_key = os.environ.get("SECRET_KEY") or os.urandom(32)
 
 BLANK = "\x00"  # marker for a blank; can't appear in valid Python source
 SKIP_BEFORE_DOCSTRING = {None, tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT}
